@@ -41,7 +41,7 @@ if [[ ! -f "$state/build-$revision" || ! -x "$state/orzen-tunnel" || ! -d "$stat
     git -C "$state/orzen" checkout --quiet --detach "$revision"
     (cd "$state/orzen/Host" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
 
-    echo "Downloading the prebuilt encrypted tunnel for $platform…" >&2
+    echo "Downloading the prebuilt encrypted tunnel for ${platform}…" >&2
     scratch=$(mktemp -d "$state/tunnel-download.XXXXXX")
     trap 'rm -f -- "$scratch/tunnel.gz" "$scratch/orzen-tunnel"; rmdir -- "$scratch"' EXIT
     asset="orzen-tunnel-$platform.gz"

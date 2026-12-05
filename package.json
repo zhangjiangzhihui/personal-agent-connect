@@ -1,6 +1,6 @@
 {
   "name": "personal-agent-connect",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Start the 张晓秋 device connector and generate an iPhone pairing QR code.",
   "type": "module",
   "license": "MIT",

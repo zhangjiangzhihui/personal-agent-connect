@@ -3,7 +3,7 @@
 在要连接的 **macOS、Linux 或 WSL 2** 电脑上，请让 AI 直接执行这一条命令，等待它完成，再把输出标为 `Private image` 的二维码图片发给你。
 
 ```sh
-npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.1.1 personal-agent-connect pair
+npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.1.2 personal-agent-connect pair
 ```
 
 首次运行会准备 OrZen Host 和依赖，并下载已编译、带校验值的隧道。之后用同一条命令即可复用当前服务、生成新二维码。需在当前用户下已有可用的 Node.js 22.18+、npm、Git、curl、gzip，以及一个 OrZen 支持的智能体，例如 Codex 或 Claude Code。
