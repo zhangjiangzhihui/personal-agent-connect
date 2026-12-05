@@ -13,6 +13,8 @@ import QR from 'qrcode';
 import WebSocket from 'ws';
 import { newInvitation, signRecord } from './invitation.mjs';
 
+const macOS = process.platform === 'darwin';
+if (!macOS && process.platform !== 'linux') throw new Error('Use macOS, Linux, or WSL 2 on Windows.');
 process.umask(0o077);
 const requested = resolve(process.env.PERSONAL_AGENT_CONNECT_HOME || join(homedir(), '.local/share/personal-agent-connect'));
 await mkdir(requested, { recursive: true, mode: 0o700 });
@@ -21,8 +23,10 @@ const directory = fs.statSync(state);
 if (directory.uid !== process.getuid?.() || (directory.mode & 0o077) !== 0) {
     throw new Error('Connector state must be private to the current user (mode 700).');
 }
-// Linux cleans up an abstract socket when the process exits, even after a crash or reboot.
-const socketPath = '\0personal-agent-' + createHash('sha256').update(state).digest('hex').slice(0, 40);
+// A relative path stays within the short Unix socket path limit on macOS.
+if (macOS) process.chdir(state);
+const socketPath = macOS ? './control.sock' :
+    '\0personal-agent-' + createHash('sha256').update(state).digest('hex').slice(0, 40);
 const controlKey = privateFile('control.key', () => randomBytes(32).toString('hex'));
 const logPath = join(state, 'connector.log');
 
@@ -142,7 +146,7 @@ async function serve() {
         return withHost(port, token, async rpc => {
             if (name !== 'pair') throw new Error('Unknown connector operation.');
             const { agents } = await rpc('agents.list');
-            if (!agents?.some(agent => agent.available)) throw new Error('No available agent was found. Install and sign in to a supported agent in this server user account first.');
+            if (!agents?.some(agent => agent.available)) throw new Error('No available agent was found under the current user. Install and sign in to a supported agent in this environment first.');
             const { id, blob, ticket } = newInvitation(owner, machine.hostId, route);
             const { expiresAt } = await rpc('devices.invite', { id, blob });
             return { ...ticket, expiresAt };
@@ -178,9 +182,14 @@ async function serve() {
         check.close();
         await once(check, 'close');
         const hostDirectory = join(state, 'orzen/Host');
+        const codex = macOS && ['/Applications', join(homedir(), 'Applications')]
+            .flatMap(folder => ['Codex.app', 'ChatGPT.app'].map(app =>
+                join(folder, app, 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')))
+            .find(path => fs.existsSync(path));
         const host = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/main.ts'], {
             cwd: hostDirectory, stdio: ['ignore', 'inherit', 'inherit'], env: {
-                ...process.env, ORZEN_BIND_ADDRESS: '127.0.0.1', ORZEN_PORT: String(port), ORZEN_TOKEN: token,
+                ...(codex ? { ORZEN_CODEX_PATH: codex } : {}), ...process.env,
+                ORZEN_BIND_ADDRESS: '127.0.0.1', ORZEN_PORT: String(port), ORZEN_TOKEN: token,
                 ORZEN_DATA_DIR: join(state, 'host'), ORZEN_CHAT_ROOT: join(state, 'chats'),
                 ORZEN_DEFAULT_CWD: process.env.PERSONAL_AGENT_WORKSPACE || homedir(),
                 ORZEN_HOST_NAME: process.env.PERSONAL_AGENT_HOST_NAME || hostname(), ORZEN_PARENT_PID: String(process.pid)
@@ -212,8 +221,14 @@ async function serve() {
 }
 
 async function start() {
+    const previousSocket = macOS ? fs.lstatSync(socketPath, { throwIfNoEntry: false }) : undefined;
     const existing = await requestSocket('status').catch(error => {
         if (!['ECONNREFUSED', 'ENOENT'].includes(error.code)) throw error;
+        const current = macOS ? fs.lstatSync(socketPath, { throwIfNoEntry: false }) : undefined;
+        if (error.code === 'ECONNREFUSED' && previousSocket?.isSocket() &&
+            current?.ino === previousSocket.ino && current.dev === previousSocket.dev) {
+            fs.unlinkSync(socketPath);
+        }
         return null;
     });
     if (!existing) {
@@ -235,9 +250,11 @@ async function start() {
 
 const command = process.argv[2];
 try {
-    if (process.platform !== 'linux') throw new Error('Run this connector on Linux.');
     if (command === 'serve') await serve();
     else if (command === 'start') await start();
+    else if (command === 'wait') {
+        while ((await requestSocket('status').catch(() => null))?.ready) await delay(5_000);
+    }
     else if (command === 'status' || command === 'stop') console.log(JSON.stringify(await requestSocket(command)));
     else if (command === 'pair') {
         const invite = await requestSocket('pair');
