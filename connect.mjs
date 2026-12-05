@@ -11,10 +11,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import QR from 'qrcode';
 import WebSocket from 'ws';
+import { hasHermesContext, hermesHostEnvironment } from './hermes-recipient.mjs';
 import { newInvitation, signRecord } from './invitation.mjs';
 
 const macOS = process.platform === 'darwin';
 if (!macOS && process.platform !== 'linux') throw new Error('Use macOS, Linux, or WSL 2 on Windows.');
+const hermes = process.env.PERSONAL_AGENT_HERMES_RECIPIENT
+    ? JSON.parse(process.env.PERSONAL_AGENT_HERMES_RECIPIENT)
+    : null;
+if (!hermes && hasHermesContext(process.env)) throw new Error('Run the pairing through cli.mjs so the current Hermes can be verified.');
 process.umask(0o077);
 const requested = resolve(process.env.PERSONAL_AGENT_CONNECT_HOME || join(homedir(), '.local/share/personal-agent-connect'));
 await mkdir(requested, { recursive: true, mode: 0o700 });
@@ -29,6 +34,8 @@ const socketPath = macOS ? './control.sock' :
     '\0personal-agent-' + createHash('sha256').update(state).digest('hex').slice(0, 40);
 const controlKey = privateFile('control.key', () => randomBytes(32).toString('hex'));
 const logPath = join(state, 'connector.log');
+const hermesProbeTimeout = 125_000;
+const hermesPairTimeout = hermesProbeTimeout + 15_000;
 
 function privateFile(name, generate) {
     const file = join(state, name);
@@ -55,7 +62,8 @@ function requestSocket(command) {
     return new Promise((resolveRequest, reject) => {
         const client = createConnection(socketPath);
         let response = '';
-        client.setTimeout(25_000, () => client.destroy(new Error('Connector did not respond.')));
+        client.setTimeout(hermes && command === 'pair' ? hermesPairTimeout : 25_000,
+            () => client.destroy(new Error('Connector did not respond.')));
         client.setEncoding('utf8');
         client.once('error', reject);
         client.once('connect', () => client.write(JSON.stringify({ controlKey, command }) + '\n'));
@@ -82,7 +90,8 @@ async function withHost(port, token, action) {
         await once(socket, 'open');
         return await action((method, params = {}) => new Promise((resolveCall, reject) => {
             const id = ++nextID;
-            const deadline = setTimeout(() => finish(new Error(`Host did not answer ${method}.`)), 8_000);
+            const timeout = hermes && method === 'agents.list' ? hermesProbeTimeout : 8_000;
+            const deadline = setTimeout(() => finish(new Error(`Host did not answer ${method}.`)), timeout);
             function read(data) {
                 let message;
                 try { message = JSON.parse(data.toString()); } catch { return; }
@@ -124,9 +133,38 @@ function tunnelAddress(process) {
     });
 }
 
+function waitForHostPort(child) {
+    return new Promise((resolvePort, reject) => {
+        const lines = createInterface({ input: child.stdout });
+        const timeout = setTimeout(failed, 20_000);
+        child.once('error', failed);
+        child.once('exit', failed);
+        lines.on('line', line => {
+            console.log(line);
+            let entry;
+            try { entry = JSON.parse(line); } catch { return; }
+            if (entry.event === 'host.listening' && Number.isInteger(entry.port) && entry.port > 0) {
+                finish();
+                resolvePort(entry.port);
+            }
+        });
+        function failed() {
+            finish();
+            reject(new Error('OrZen Host did not start. Check the private connector log.'));
+        }
+        function finish() {
+            clearTimeout(timeout);
+            child.off('error', failed);
+            child.off('exit', failed);
+            lines.close();
+            child.stdout.pipe(process.stdout, { end: false });
+        }
+    });
+}
+
 async function serve() {
-    const port = Number(process.env.PERSONAL_AGENT_PORT || 18966);
-    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid host port.');
+    let port = hermes ? 0 : Number(process.env.PERSONAL_AGENT_PORT || 18966);
+    if (!hermes && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw new Error('Invalid host port.');
     const token = privateFile('host.key', () => randomBytes(32).toString('hex'));
     const owner = createPrivateKey(privateFile('owner.pem', () => generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' })));
     const ownerPublicKey = createPublicKey(owner).export({ format: 'jwk' }).x;
@@ -146,7 +184,13 @@ async function serve() {
         return withHost(port, token, async rpc => {
             if (name !== 'pair') throw new Error('Unknown connector operation.');
             const { agents } = await rpc('agents.list');
-            if (!agents?.some(agent => agent.available)) throw new Error('No available agent was found under the current user. Install and sign in to a supported agent in this environment first.');
+            if (hermes) {
+                if (agents?.length !== 1 || agents[0].id !== 'hermes' || !agents[0].available) {
+                    throw new Error('The verified Hermes ACP instance is unavailable. No pairing was created.');
+                }
+            } else if (!agents?.some(agent => agent.available)) {
+                throw new Error('No available agent was found under the current user. Install and sign in to a supported agent in this environment first.');
+            }
             const { id, blob, ticket } = newInvitation(owner, machine.hostId, route);
             const { expiresAt } = await rpc('devices.invite', { id, blob });
             return { ...ticket, expiresAt };
@@ -165,6 +209,7 @@ async function serve() {
             try {
                 const request = JSON.parse(input);
                 if (!authorized(request.controlKey)) { client.destroy(); return; }
+                if (hermes && request.command === 'pair') client.setTimeout(hermesPairTimeout);
                 client.end(JSON.stringify({ ok: true, value: await command(request.command) }));
             } catch (error) { client.end(JSON.stringify({ ok: false, error: error.message })); }
         };
@@ -175,36 +220,29 @@ async function serve() {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     try {
-        // Reserve/check the intended loopback port before launching a private instance.
-        const check = createServer();
-        check.listen(port, '127.0.0.1');
-        await once(check, 'listening');
-        check.close();
-        await once(check, 'close');
         const hostDirectory = join(state, 'orzen/Host');
         const codex = macOS && ['/Applications', join(homedir(), 'Applications')]
             .flatMap(folder => ['Codex.app', 'ChatGPT.app'].map(app =>
                 join(folder, app, 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')))
             .find(path => fs.existsSync(path));
+        const inherited = hermes ? Object.fromEntries(Object.entries(process.env)
+            .filter(([key]) => !key.startsWith('ORZEN_') && !key.startsWith('HERMES_')
+                && key !== 'PERSONAL_AGENT_HERMES_RECIPIENT')) : process.env;
         const host = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/main.ts'], {
-            cwd: hostDirectory, stdio: ['ignore', 'inherit', 'inherit'], env: {
-                ...(codex ? { ORZEN_CODEX_PATH: codex } : {}), ...process.env,
+            cwd: hostDirectory, stdio: ['ignore', 'pipe', 'inherit'], env: {
+                ...(codex && !hermes ? { ORZEN_CODEX_PATH: codex } : {}), ...inherited,
+                ...(hermes ? hermesHostEnvironment(hermes) : {}),
                 ORZEN_BIND_ADDRESS: '127.0.0.1', ORZEN_PORT: String(port), ORZEN_TOKEN: token,
                 ORZEN_DATA_DIR: join(state, 'host'), ORZEN_CHAT_ROOT: join(state, 'chats'),
-                ORZEN_DEFAULT_CWD: process.env.PERSONAL_AGENT_WORKSPACE || homedir(),
-                ORZEN_HOST_NAME: process.env.PERSONAL_AGENT_HOST_NAME || hostname(), ORZEN_PARENT_PID: String(process.pid)
+                ORZEN_DEFAULT_CWD: hermes?.profileHome || process.env.PERSONAL_AGENT_WORKSPACE || homedir(),
+                ORZEN_HOST_NAME: hermes ? `Hermes · ${hermes.profile}` : process.env.PERSONAL_AGENT_HOST_NAME || hostname(),
+                ORZEN_PARENT_PID: String(process.pid)
             }
         });
         children.push(host);
         host.once('error', stop);
         host.once('exit', stop);
-        let ready = false;
-        for (let attempt = 0; attempt < 60 && host.exitCode === null; attempt++) {
-            const response = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1_000) }).catch(() => null);
-            if (response?.ok) { ready = true; break; }
-            await delay(250);
-        }
-        if (!ready) throw new Error('OrZen Host did not start. Check the private connector log.');
+        port = await waitForHostPort(host);
         const args = ['serve', '--dir', join(state, 'tunnel'), '--target', `127.0.0.1:${port}`, '--exit-with-stdin'];
         if (process.env.PERSONAL_AGENT_RELAY) args.push('--relay', process.env.PERSONAL_AGENT_RELAY);
         const tunnel = spawn(join(state, 'orzen-tunnel'), args, { stdio: ['pipe', 'pipe', 'inherit'] });

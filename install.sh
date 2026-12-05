@@ -12,6 +12,10 @@ for command in git node npm curl gzip; do
     command -v "$command" >/dev/null || { echo "Install $command first." >&2; exit 1; }
 done
 node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || major === 22 && minor < 18) { console.error("Node.js 22.18+ is required"); process.exit(1) }'
+if [[ ${1:-} != --prepare-npm ]]; then
+    (cd "$repo" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+    exec node "$repo/cli.mjs" pair "$@"
+fi
 case "$(uname -s)/$(uname -m)" in
     Linux/x86_64) platform=linux-amd64 ;;
     Linux/aarch64|Linux/arm64) platform=linux-arm64 ;;
@@ -24,10 +28,6 @@ mkdir -p -- "$state"
 state=$(cd -- "$state" && pwd -P)
 node -e 'const s=require("node:fs").statSync(process.argv[1]); process.exit(s.uid === process.getuid() && (s.mode & 0o777) === 0o700 ? 0 : 1)' "$state" || { echo 'The connector state directory must be owned by this user and have mode 700.' >&2; exit 1; }
 export PERSONAL_AGENT_CONNECT_HOME="$state"
-if [[ ${1:-} != --prepare-npm ]]; then
-    (cd "$repo" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
-fi
-
 if [[ ! -f "$state/build-$revision" || ! -x "$state/orzen-tunnel" || ! -d "$state/orzen/Host/node_modules" ]]; then
     echo "Preparing OrZen Host for the first run…" >&2
     if [[ ! -d "$state/orzen/.git" ]]; then
@@ -61,9 +61,4 @@ if [[ ! -f "$state/build-$revision" || ! -x "$state/orzen-tunnel" || ! -d "$stat
     chmod 700 "$scratch/orzen-tunnel"
     mv -- "$scratch/orzen-tunnel" "$state/orzen-tunnel"
     touch "$state/build-$revision"
-fi
-
-if [[ ${1:-} != --prepare-npm ]]; then
-    node "$repo/connect.mjs" start
-    node "$repo/connect.mjs" pair
 fi
