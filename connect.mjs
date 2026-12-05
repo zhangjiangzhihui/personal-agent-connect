@@ -1,0 +1,259 @@
+import fs from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createConnection, createServer } from 'node:net';
+import { homedir, hostname } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import QR from 'qrcode';
+import WebSocket from 'ws';
+import { newInvitation, signRecord } from './invitation.mjs';
+
+process.umask(0o077);
+const requested = resolve(process.env.PERSONAL_AGENT_CONNECT_HOME || join(homedir(), '.local/share/personal-agent-connect'));
+await mkdir(requested, { recursive: true, mode: 0o700 });
+const state = fs.realpathSync(requested);
+const directory = fs.statSync(state);
+if (directory.uid !== process.getuid?.() || (directory.mode & 0o077) !== 0) {
+    throw new Error('Connector state must be private to the current user (mode 700).');
+}
+// Linux cleans up an abstract socket when the process exits, even after a crash or reboot.
+const socketPath = '\0personal-agent-' + createHash('sha256').update(state).digest('hex').slice(0, 40);
+const controlKey = privateFile('control.key', () => randomBytes(32).toString('hex'));
+const logPath = join(state, 'connector.log');
+
+function privateFile(name, generate) {
+    const file = join(state, name);
+    if (!fs.existsSync(file)) {
+        const candidate = join(state, `${name}.${randomBytes(12).toString('hex')}`);
+        fs.writeFileSync(candidate, generate(), { flag: 'wx', mode: 0o600 });
+        try { fs.linkSync(candidate, file); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+        finally { fs.unlinkSync(candidate); }
+    }
+    const stats = fs.lstatSync(file);
+    if (!stats.isFile() || stats.uid !== process.getuid?.() || (stats.mode & 0o077) !== 0) {
+        throw new Error(`Check permissions on ${name}.`);
+    }
+    return fs.readFileSync(file, 'utf8').trim();
+}
+
+function authorized(value) {
+    return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+        && timingSafeEqual(Buffer.from(controlKey), Buffer.from(value));
+}
+
+function requestSocket(command) {
+    return new Promise((resolveRequest, reject) => {
+        const client = createConnection(socketPath);
+        let response = '';
+        client.setTimeout(25_000, () => client.destroy(new Error('Connector did not respond.')));
+        client.setEncoding('utf8');
+        client.once('error', reject);
+        client.once('connect', () => client.write(JSON.stringify({ controlKey, command }) + '\n'));
+        client.on('data', chunk => {
+            response += chunk;
+            if (response.length > 16_384) client.destroy(new Error('Invalid connector response.'));
+        });
+        client.once('end', () => {
+            try {
+                const result = JSON.parse(response);
+                if (!result.ok) throw new Error(result.error);
+                resolveRequest(result.value);
+            } catch (error) { reject(error); }
+        });
+    });
+}
+
+async function withHost(port, token, action) {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/v2/socket`, {
+        handshakeTimeout: 5_000, maxPayload: 1_048_576, headers: { Authorization: `Bearer ${token}` }
+    });
+    let nextID = 0;
+    try {
+        await once(socket, 'open');
+        return await action((method, params = {}) => new Promise((resolveCall, reject) => {
+            const id = ++nextID;
+            const deadline = setTimeout(() => finish(new Error(`Host did not answer ${method}.`)), 8_000);
+            function read(data) {
+                let message;
+                try { message = JSON.parse(data.toString()); } catch { return; }
+                if (message.id !== id) return;
+                if (message.error) finish(new Error(`Host rejected ${method} (${message.error.code}).`));
+                else finish(null, message.result);
+            }
+            function finish(error, result) {
+                clearTimeout(deadline);
+                socket.off('message', read);
+                socket.off('error', finish);
+                error ? reject(error) : resolveCall(result);
+            }
+            socket.on('message', read);
+            socket.once('error', finish);
+            socket.send(JSON.stringify({ id, method, params }), error => { if (error) finish(error); });
+        }));
+    } finally { socket.terminate(); }
+}
+
+function tunnelAddress(process) {
+    return new Promise((resolveAddress, reject) => {
+        const lines = createInterface({ input: process.stdout });
+        const deadline = setTimeout(() => finish(new Error('The encrypted tunnel did not start.')), 25_000);
+        function finish(error, value) {
+            clearTimeout(deadline);
+            lines.close();
+            process.stdout.resume();
+            error ? reject(error) : resolveAddress(value);
+        }
+        lines.once('line', line => {
+            let data;
+            try { data = JSON.parse(line); } catch { finish(new Error('Invalid tunnel result.')); return; }
+            if (data.event !== 'serving' || !/^tc[A-Za-z0-9_-]{41,4094}$/.test(data.address)) {
+                finish(new Error('Tunnel startup failed. Check the relay configuration.'));
+            } else { finish(null, `tailcat://tunnel/${data.address}`); }
+        });
+        process.once('exit', () => finish(new Error('The encrypted tunnel stopped.')));
+    });
+}
+
+async function serve() {
+    const port = Number(process.env.PERSONAL_AGENT_PORT || 18966);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid host port.');
+    const token = privateFile('host.key', () => randomBytes(32).toString('hex'));
+    const owner = createPrivateKey(privateFile('owner.pem', () => generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' })));
+    const ownerPublicKey = createPublicKey(owner).export({ format: 'jwk' }).x;
+    const children = [];
+    let route, machine;
+    let stopping = false;
+    function stop() {
+        if (stopping) return;
+        stopping = true;
+        server.close();
+        for (const child of children.reverse()) child.kill();
+    }
+    async function command(name) {
+        if (name === 'status') return { ready: !!machine, name: machine?.name };
+        if (name === 'stop') { setImmediate(stop); return {}; }
+        if (!machine) throw new Error('The connector is starting. Try again when it is ready.');
+        return withHost(port, token, async rpc => {
+            if (name !== 'pair') throw new Error('Unknown connector operation.');
+            const { agents } = await rpc('agents.list');
+            if (!agents?.some(agent => agent.available)) throw new Error('No available agent was found. Install and sign in to a supported agent in this server user account first.');
+            const { id, blob, ticket } = newInvitation(owner, machine.hostId, route);
+            const { expiresAt } = await rpc('devices.invite', { id, blob });
+            return { ...ticket, expiresAt };
+        });
+    }
+    const server = createServer(client => {
+        client.setTimeout(26_000, () => client.destroy());
+        client.setEncoding('utf8');
+        client.on('error', () => {});
+        let input = '';
+        const receive = async chunk => {
+            input += chunk;
+            if (input.length > 4096) { client.destroy(); return; }
+            if (!input.endsWith('\n')) return;
+            client.off('data', receive);
+            try {
+                const request = JSON.parse(input);
+                if (!authorized(request.controlKey)) { client.destroy(); return; }
+                client.end(JSON.stringify({ ok: true, value: await command(request.command) }));
+            } catch (error) { client.end(JSON.stringify({ ok: false, error: error.message })); }
+        };
+        client.on('data', receive);
+    });
+    server.listen(socketPath);
+    await once(server, 'listening');
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    try {
+        // Reserve/check the intended loopback port before launching a private instance.
+        const check = createServer();
+        check.listen(port, '127.0.0.1');
+        await once(check, 'listening');
+        check.close();
+        await once(check, 'close');
+        const hostDirectory = join(state, 'orzen/Host');
+        const host = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/main.ts'], {
+            cwd: hostDirectory, stdio: ['ignore', 'inherit', 'inherit'], env: {
+                ...process.env, ORZEN_BIND_ADDRESS: '127.0.0.1', ORZEN_PORT: String(port), ORZEN_TOKEN: token,
+                ORZEN_DATA_DIR: join(state, 'host'), ORZEN_CHAT_ROOT: join(state, 'chats'),
+                ORZEN_DEFAULT_CWD: process.env.PERSONAL_AGENT_WORKSPACE || homedir(),
+                ORZEN_HOST_NAME: process.env.PERSONAL_AGENT_HOST_NAME || hostname(), ORZEN_PARENT_PID: String(process.pid)
+            }
+        });
+        children.push(host);
+        host.once('error', stop);
+        host.once('exit', stop);
+        let ready = false;
+        for (let attempt = 0; attempt < 60 && host.exitCode === null; attempt++) {
+            const response = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1_000) }).catch(() => null);
+            if (response?.ok) { ready = true; break; }
+            await delay(250);
+        }
+        if (!ready) throw new Error('OrZen Host did not start. Check the private connector log.');
+        const args = ['serve', '--dir', join(state, 'tunnel'), '--target', `127.0.0.1:${port}`, '--exit-with-stdin'];
+        if (process.env.PERSONAL_AGENT_RELAY) args.push('--relay', process.env.PERSONAL_AGENT_RELAY);
+        const tunnel = spawn(join(state, 'orzen-tunnel'), args, { stdio: ['pipe', 'pipe', 'inherit'] });
+        children.push(tunnel);
+        tunnel.once('error', stop);
+        tunnel.once('exit', stop);
+        route = await tunnelAddress(tunnel);
+        machine = await withHost(port, token, async rpc => {
+            const host = await rpc('machines.state');
+            const certificate = signRecord(owner, { hostId: host.hostId, name: host.name, key: host.key, issuedAt: new Date().toISOString() });
+            return rpc('machines.enroll', { owner: ownerPublicKey, certificate, machines: [] });
+        });
+    } catch (error) { stop(); throw error; }
+}
+
+async function start() {
+    const existing = await requestSocket('status').catch(error => {
+        if (!['ECONNREFUSED', 'ENOENT'].includes(error.code)) throw error;
+        return null;
+    });
+    if (!existing) {
+        const log = fs.openSync(logPath, 'a', 0o600);
+        try {
+            const worker = spawn(process.execPath, [fileURLToPath(import.meta.url), 'serve'], {
+                detached: true, stdio: ['ignore', log, log]
+            });
+            worker.unref();
+        } finally { fs.closeSync(log); }
+    }
+    for (let attempt = 0; attempt < 175; attempt++) {
+        const status = await requestSocket('status').catch(() => null);
+        if (status?.ready) { console.log(`Connector ready on ${status.name}.`); return; }
+        await delay(400);
+    }
+    throw new Error(`Connector did not start. Inspect ${logPath} on this server.`);
+}
+
+const command = process.argv[2];
+try {
+    if (process.platform !== 'linux') throw new Error('Run this connector on Linux.');
+    if (command === 'serve') await serve();
+    else if (command === 'start') await start();
+    else if (command === 'status' || command === 'stop') console.log(JSON.stringify(await requestSocket(command)));
+    else if (command === 'pair') {
+        const invite = await requestSocket('pair');
+        const payload = JSON.stringify(invite);
+        if (process.argv.includes('--text')) console.log(payload);
+        else {
+            const path = join(state, 'invite.png');
+            const png = await QR.toBuffer(payload, { width: 512, margin: 4, errorCorrectionLevel: 'M' });
+            const temporary = join(state, `invite-${randomBytes(12).toString('hex')}.png`);
+            await writeFile(temporary, png, { flag: 'wx', mode: 0o600 });
+            fs.renameSync(temporary, path);
+            console.log(await QR.toString(payload, { type: 'terminal', small: true, errorCorrectionLevel: 'M' }));
+            console.log(`Scan in 张晓秋 → 连接 → 添加 → 扫描配对二维码.\nPrivate image: ${path}\nValid once, until ${invite.expiresAt}.`);
+        }
+    } else throw new Error('Usage: node connect.mjs start|status|pair [--text]|stop');
+} catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+}

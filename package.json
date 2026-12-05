@@ -1,0 +1,12 @@
+{
+  "name": "personal-agent-connect",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.18.0" },
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "ws": "8.23.1"
+  }
+}
