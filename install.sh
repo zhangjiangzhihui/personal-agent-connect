@@ -22,7 +22,9 @@ mkdir -p -- "$state"
 state=$(cd -- "$state" && pwd -P)
 node -e 'const s=require("node:fs").statSync(process.argv[1]); process.exit(s.uid === process.getuid() && (s.mode & 0o777) === 0o700 ? 0 : 1)' "$state" || { echo 'The connector state directory must be owned by this user and have mode 700.' >&2; exit 1; }
 export PERSONAL_AGENT_CONNECT_HOME="$state"
-(cd "$repo" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+if [[ ${1:-} != --prepare-npm ]]; then
+    (cd "$repo" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+fi
 
 if [[ ! -f "$state/build-$revision" ]]; then
     scratch=$(mktemp -d "$state/build-work.XXXXXX")
@@ -42,7 +44,14 @@ if [[ ! -f "$state/build-$revision" ]]; then
     if [[ -z "$go_bin" || $("$go_bin" version) != *' go1.27.1 '* ]]; then
         archive="$scratch/go.tar.gz"
         curl --fail --location --silent --show-error --retry 2 "https://go.dev/dl/go1.27.1.$platform.tar.gz" -o "$archive"
-        printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c -
+        actual=$(node --input-type=module -e '
+            import { createHash } from "node:crypto";
+            import { createReadStream } from "node:fs";
+            const hash = createHash("sha256");
+            for await (const chunk of createReadStream(process.argv[1])) hash.update(chunk);
+            console.log(hash.digest("hex"));
+        ' "$archive")
+        [[ $actual == "$checksum" ]] || { echo 'Go archive checksum mismatch.' >&2; exit 1; }
         tar -xzf "$archive" -C "$scratch"
         unlink "$archive"
         go_bin="$scratch/go/bin/go"
@@ -55,5 +64,7 @@ if [[ ! -f "$state/build-$revision" ]]; then
     trap - EXIT
 fi
 
-node "$repo/connect.mjs" start
-node "$repo/connect.mjs" pair
+if [[ ${1:-} != --prepare-npm ]]; then
+    node "$repo/connect.mjs" start
+    node "$repo/connect.mjs" pair
+fi

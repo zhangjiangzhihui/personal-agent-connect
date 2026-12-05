@@ -9,7 +9,13 @@
 1. 在当前电脑、当前用户下检测系统和已安装的智能体。需要能执行终端命令，以及至少一个 OrZen 支持且已登录的智能体，例如 Codex 或 Claude Code。沿用当前账号和默认智能体配置。
 2. 克隆本仓库，按检测到的系统执行对应入口。连接器启动在本机回环地址上监听的 OrZen Host 与 Tailcat 隧道，随后生成一次性二维码。
 
-   **macOS（Apple 芯片或 Intel）与 Linux（x86-64 或 ARM64）**，需要 Git、Node.js 22.18+、npm、curl 和 tar。安装器会在用户目录下载并校验所需的 Go 工具链。
+   **macOS（Apple 芯片或 Intel）与 Linux（x86-64 或 ARM64）**，需要 Git、Node.js 22.18+、npm、curl 和 tar。用 `npx` 从固定的 GitHub 发行版本运行 npm 包，无需全局安装。连接器首次运行时会在用户目录准备 Host 和隧道。
+
+   ```sh
+   npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.1.0 personal-agent-connect pair
+   ```
+
+   已有仓库检出时也可以使用脚本入口。
 
    ```sh
    git clone https://github.com/zhangjiangzhihui/personal-agent-connect.git
@@ -26,7 +32,7 @@
    ```
 
 3. 私下展示命令输出里的 PNG（`Private image` 或 `Private Windows image`）。无法展示 PNG 时可显示终端二维码；在接入环境里运行 `node connect.mjs pair --text` 可另生成一份可粘贴的邀请。
-4. 在 iPhone 的「张晓秋」里打开「连接 → 添加设备 → 扫描配对二维码」。每张邀请有效期最长 **10 分钟**，可领取一次。配对成功后，手机获得独立的设备令牌。保持连接服务运行，电脑关机或 WSL 停止都会断开连接。
+4. 在 iPhone 的「张晓秋」里打开「连接 → 添加设备 → 扫描配对二维码」，或者先把二维码存到手机再点「从相册选择二维码」。每张邀请有效期最长 **10 分钟**，可领取一次。配对成功后，手机获得独立的设备令牌。保持连接服务运行，电脑关机或 WSL 停止都会断开连接。
 
 ## 运维
 
