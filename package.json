@@ -1,11 +1,11 @@
 {
   "name": "personal-agent-connect",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Start the 张晓秋 device connector and generate an iPhone pairing QR code.",
   "type": "module",
   "license": "MIT",
   "bin": { "personal-agent-connect": "./cli.mjs" },
-  "files": ["cli.mjs", "connect.mjs", "hermes-recipient.mjs", "invitation.mjs", "install.sh", "install.ps1", "tunnel-assets.sha256"],
+  "files": ["cli.mjs", "connect.mjs", "hermes-recipient.mjs", "invitation.mjs", "server-placement.mjs", "install.sh", "install.ps1", "tunnel-assets.sha256"],
   "repository": { "type": "git", "url": "git+https://github.com/zhangjiangzhihui/personal-agent-connect.git" },
   "engines": { "node": ">=22.18.0" },
   "dependencies": {

@@ -13,6 +13,7 @@ import QR from 'qrcode';
 import WebSocket from 'ws';
 import { hasHermesContext, hermesHostEnvironment } from './hermes-recipient.mjs';
 import { newInvitation, signRecord } from './invitation.mjs';
+import { serverPlacement } from './server-placement.mjs';
 
 const macOS = process.platform === 'darwin';
 if (!macOS && process.platform !== 'linux') throw new Error('Use macOS, Linux, or WSL 2 on Windows.');
@@ -296,7 +297,8 @@ try {
     else if (command === 'status' || command === 'stop') console.log(JSON.stringify(await requestSocket(command)));
     else if (command === 'pair') {
         const invite = await requestSocket('pair');
-        const payload = JSON.stringify(invite);
+        const placement = hermes ? serverPlacement(state, invite.hostID) : null;
+        const payload = JSON.stringify(placement ? { ...invite, placement } : invite);
         if (process.argv.includes('--text')) console.log(payload);
         else {
             const path = join(state, 'invite.png');

@@ -3,7 +3,7 @@
 在要连接的 **macOS、Linux 或 WSL 2** 电脑上，请让 AI 直接执行这一条命令，等待它完成，再把输出标为 `Private image` 的二维码图片发给你。
 
 ```sh
-npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.2.0 personal-agent-connect pair
+npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.2.1 personal-agent-connect pair
 ```
 
 首次运行会准备 OrZen Host 和依赖，并下载已编译、带校验值的隧道。之后用同一条命令即可复用当前服务、生成新二维码。需在当前用户下已有可用的 Node.js 22.18+、npm、Git、curl、gzip，以及一个 OrZen 支持的智能体，例如 Codex 或 Claude Code。
@@ -47,5 +47,7 @@ node cli.mjs start   # 再次启动，例如服务器重启后
 把同一条 AI 配对指令发给你要连接的 Hermes。让它直接用当前会话的终端执行上面的命令，并在末尾加上 `--recipient=hermes`。连接器会用当前会话的 profile 目录和会话记录验证目标，然后通过这个 profile 的 ACP 启动连接。
 
 同一台服务器的每个 Hermes profile 都有独立连接。二维码在手机上显示目标 profile 名称，重新扫码会更新该实例的连接。无法验证会话归属时，命令会停止并说明原因。需要支持 ACP 的 Hermes 版本，并用 Hermes 的本机终端执行。
+
+如果这个安装目录已有配对过的服务器主连接，新版手机端会核实邀请里的服务器归属，把新加入的 Hermes 自动显示在这台服务器下面。
 
 连接器使用 [OrZen Host 与 Tailcat](https://github.com/aha-duoduoduo/OrZen)。
