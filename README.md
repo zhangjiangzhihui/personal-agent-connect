@@ -3,7 +3,7 @@
 在要连接的 **macOS、Linux 或 WSL 2** 电脑上，请让 AI 直接执行这一条命令，等待它完成，再把输出标为 `Private image` 的二维码图片发给你。
 
 ```sh
-npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.2.1 personal-agent-connect pair
+npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.2.2 personal-agent-connect pair
 ```
 
 首次运行会准备 OrZen Host 和依赖，并下载已编译、带校验值的隧道。之后用同一条命令即可复用当前服务、生成新二维码。需在当前用户下已有可用的 Node.js 22.18+、npm、Git、curl、gzip，以及一个 OrZen 支持的智能体，例如 Codex 或 Claude Code。
@@ -49,5 +49,17 @@ node cli.mjs start   # 再次启动，例如服务器重启后
 同一台服务器的每个 Hermes profile 都有独立连接。二维码在手机上显示目标 profile 名称，重新扫码会更新该实例的连接。无法验证会话归属时，命令会停止并说明原因。需要支持 ACP 的 Hermes 版本，并用 Hermes 的本机终端执行。
 
 如果这个安装目录已有配对过的服务器主连接，新版手机端会核实邀请里的服务器归属，把新加入的 Hermes 自动显示在这台服务器下面。
+
+## 更新已配对的 Hermes
+
+v1.2.2 修复了恢复 Hermes 会话时把旧回答和工具记录追加到新问题下方的问题。新用户用本文开头的配对指令即可。旧记录保持原样。
+
+已配对用户请等任务结束，从「张晓秋」以外的原 Hermes 会话执行以下指令。每个已配对的 Hermes 实例分别更新一次，保持原账户、配置、连接目录和中继设置。不要从正在更新的连接里执行。
+
+```sh
+npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.2.2 personal-agent-connect update --recipient=hermes
+```
+
+程序会先确认实例和原有连接目录，准备好版本后再重启旧连接器。重启时手机会短暂离线。看到 `Connector ready` 和 `v1.2.2` 即可继续使用，无需重新扫码。再次执行更新指令会复用已运行的同版本服务。若提示找不到原连接，请核对实例和目录，保留原数据。
 
 连接器使用 [OrZen Host 与 Tailcat](https://github.com/aha-duoduoduo/OrZen)。

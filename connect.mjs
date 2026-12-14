@@ -15,6 +15,7 @@ import { hasHermesContext, hermesHostEnvironment } from './hermes-recipient.mjs'
 import { newInvitation, signRecord } from './invitation.mjs';
 import { serverPlacement } from './server-placement.mjs';
 
+const version = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 const macOS = process.platform === 'darwin';
 if (!macOS && process.platform !== 'linux') throw new Error('Use macOS, Linux, or WSL 2 on Windows.');
 const hermes = process.env.PERSONAL_AGENT_HERMES_RECIPIENT
@@ -179,7 +180,7 @@ async function serve() {
         for (const child of children.reverse()) child.kill();
     }
     async function command(name) {
-        if (name === 'status') return { ready: !!machine, name: machine?.name };
+        if (name === 'status') return { ready: !!machine, name: machine?.name, version };
         if (name === 'stop') { setImmediate(stop); return {}; }
         if (!machine) throw new Error('The connector is starting. Try again when it is ready.');
         return withHost(port, token, async rpc => {
@@ -259,9 +260,9 @@ async function serve() {
     } catch (error) { stop(); throw error; }
 }
 
-async function start() {
+async function currentService() {
     const previousSocket = macOS ? fs.lstatSync(socketPath, { throwIfNoEntry: false }) : undefined;
-    const existing = await requestSocket('status').catch(error => {
+    return requestSocket('status').catch(error => {
         if (!['ECONNREFUSED', 'ENOENT'].includes(error.code)) throw error;
         const current = macOS ? fs.lstatSync(socketPath, { throwIfNoEntry: false }) : undefined;
         if (error.code === 'ECONNREFUSED' && previousSocket?.isSocket() &&
@@ -270,6 +271,25 @@ async function start() {
         }
         return null;
     });
+}
+
+// Only the explicit update command may interrupt a running connector. Complete
+// installation first, then stop the authenticated worker for this profile only.
+async function start(update = false) {
+    let existing = await currentService();
+    if (update) {
+        if (!hermes || process.env.ORZEN_CONVERSATION_ID) throw new Error('Update from the original Hermes terminal.');
+        if (existing && !existing.ready) throw new Error('Connector is still starting. Try again when it is ready.');
+        if (existing && existing.version !== version) {
+            await requestSocket('stop');
+            for (let attempt = 0; attempt < 40; attempt++) {
+                await delay(250);
+                existing = await currentService();
+                if (!existing) break;
+            }
+            if (existing) throw new Error('Previous connector is still running. No second service was started.');
+        }
+    }
     if (!existing) {
         const log = fs.openSync(logPath, 'a', 0o600);
         try {
@@ -281,7 +301,12 @@ async function start() {
     }
     for (let attempt = 0; attempt < 175; attempt++) {
         const status = await requestSocket('status').catch(() => null);
-        if (status?.ready) { console.log(`Connector ready on ${status.name}.`); return; }
+        if (status?.ready) {
+            if (update && status.version !== version) throw new Error('Could not confirm the new connector version.');
+            if (hermes && status.version !== version) console.error('Existing Hermes worker reused. Run update --recipient=hermes when idle to activate this version.');
+            console.log(`Connector ready on ${status.name}.${status.version ? ' v' + status.version : ''}`);
+            return;
+        }
         await delay(400);
     }
     throw new Error(`Connector did not start. Inspect ${logPath} on this server.`);
@@ -291,6 +316,7 @@ const command = process.argv[2];
 try {
     if (command === 'serve') await serve();
     else if (command === 'start') await start();
+    else if (command === 'update') await start(true);
     else if (command === 'wait') {
         while ((await requestSocket('status').catch(() => null))?.ready) await delay(5_000);
     }

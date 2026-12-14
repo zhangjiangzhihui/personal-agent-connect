@@ -62,3 +62,29 @@ if [[ ! -f "$state/build-$revision" || ! -x "$state/orzen-tunnel" || ! -d "$stat
     mv -- "$scratch/orzen-tunnel" "$state/orzen-tunnel"
     touch "$state/build-$revision"
 fi
+
+# The connector installs a pinned upstream Host, separate from the app checkout.
+# Apply the Hermes resume fix on cached installs too, without touching host data.
+if [[ -n ${PERSONAL_AGENT_HERMES_RECIPIENT:-} ]]; then
+    node --input-type=module - "$state/orzen/Host/src/agents/acp/session.ts" <<'NODE'
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+const path = process.argv[2];
+const source = readFileSync(path, 'utf8');
+const before = `        if (session) session.#update(params);
+        else early.push(params);`;
+const after = `        if (session) session.#update(params);
+        // Hermes replays the transcript even on resume. The Host already owns those
+        // turns. Keep mode, usage and command notifications, and all live updates.
+        else if (!(options.nativeId && (config.id === 'hermes' || config.id.startsWith('hermes-'))
+          && ['user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']
+            .includes(params.update.sessionUpdate))) early.push(params);`;
+if (!source.includes(after)) {
+    if (createHash('sha256').update(source).digest('hex') !== 'd03f516bebcf1298e723f3399675e3c3485e7fc67f43118d6ea1fda53d0207a6'
+        || !source.includes(before)) throw new Error('Unexpected ACP source. Check the pinned OrZen revision before patching.');
+    const temporary = path + '.tmp-' + process.pid;
+    writeFileSync(temporary, source.replace(before, after), { flag: 'wx' });
+    renameSync(temporary, path);
+}
+NODE
+fi
