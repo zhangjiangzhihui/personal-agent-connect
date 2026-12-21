@@ -3,7 +3,7 @@ Windows x64 现在可直接通过 npm/npx 接入，不需要 WSL、Git、Bash �
 需要 Node.js 22.18+（带 npm），以及当前用户安装并登录的 Codex 或 Antigravity CLI。
 
 ```powershell
-npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.3.0 personal-agent-connect pair
+npx --yes --package=https://github.com/zhangjiangzhihui/personal-agent-connect/releases/download/v1.3.0/personal-agent-connect-1.3.0.tgz personal-agent-connect pair
 ```
 
 首次自动准备依赖，连接器在后台运行，输出一次性配对二维码。`doctor` 查看智能体检测结果，`status` 查看服务，`stop` 停止连接。电脑重启后重新运行 `pair` 或 `start`。

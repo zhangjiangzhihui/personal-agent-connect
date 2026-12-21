@@ -16,12 +16,12 @@ Object.assign(env, { PERSONAL_AGENT_CONNECT_HOME: folder, PERSONAL_AGENT_PORT: S
     PERSONAL_AGENT_WORKSPACE: folder, HOME: folder, USERPROFILE: folder, ORZEN_ONLY_AGENTS: 'smoke-none' });
 const run = (entry, command) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [entry, command], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
+    let output = '', errors = '';
     child.stdout.on('data', data => output += data);
-    child.stderr.on('data', data => output += data);
+    child.stderr.on('data', data => errors += data);
     const timer = setTimeout(() => { child.kill(); reject(new Error('Connector command timed out')); }, 180000);
     child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('exit', code => { clearTimeout(timer); code === 0 ? resolve(output) : reject(new Error(output)); });
+    child.once('exit', code => { clearTimeout(timer); code === 0 ? resolve(output) : reject(new Error(output + '\n' + errors)); });
 });
 let connector;
 try {

@@ -2,7 +2,7 @@ import { existsSync, createReadStream, createWriteStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { cp, mkdir, mkdtemp, rename, rm, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { secureWindowsPath, defaultState } from './platform.mjs';
@@ -36,7 +36,8 @@ export async function prepareWindows(env) {
         const scratch = await mkdtemp(join(runtimes, '.prepare-'));
         try {
             console.error('首次运行：正在准备 Windows 连接服务和依赖，请稍候…');
-            await cp(source, scratch, { recursive: true });
+            await cp(source, scratch, { recursive: true,
+                filter: path => !relative(source, path).split(/[\\/]/).includes('node_modules') });
             const asset = JSON.parse(await readFile(join(packageRoot, 'windows-assets.json'), 'utf8'));
             if (!/^[a-f0-9]{64}$/.test(asset.sha256) || asset.name !== 'orzen-tunnel-windows-x64.exe') throw new Error('Windows 资源清单无效。');
             const destination = join(scratch, 'orzen-tunnel.exe');
