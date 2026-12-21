@@ -25,8 +25,10 @@ Windows x64 不需要 WSL、Git、Bash、Go 或额外桌面客户端。需要当
 在普通 PowerShell 或 CMD 执行，首次请等依赖准备完成：
 
 ```powershell
-npx --yes --package=https://github.com/zhangjiangzhihui/personal-agent-connect/releases/download/v1.3.0/personal-agent-connect-1.3.0.tgz personal-agent-connect pair
+npx.cmd --yes --package=https://github.com/zhangjiangzhihui/personal-agent-connect/releases/download/v1.3.0/personal-agent-connect-1.3.0.tgz personal-agent-connect pair
 ```
+
+Windows 使用 `npx.cmd`，无需调整 PowerShell 的脚本执行策略。
 
 然后用 iPhone「张晓秋」扫描输出的一次性二维码。Windows 使用手机个人热点、家里 Wi-Fi 或有线网络均可尝试接入；仍需网络能访问 GitHub、npm 和隧道中继。无须同一个局域网，也不需要打开公网入站端口。企业网络限制和热点运营商策略可能影响连通性。
 
