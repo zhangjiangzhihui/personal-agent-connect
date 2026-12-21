@@ -14,30 +14,33 @@ import WebSocket from 'ws';
 import { hasHermesContext, hermesHostEnvironment } from './hermes-recipient.mjs';
 import { newInvitation, signRecord } from './invitation.mjs';
 import { serverPlacement } from './server-placement.mjs';
+import { defaultState, controlEndpoint, secureWindowsPath, stopChild } from './platform.mjs';
 
 const version = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 const macOS = process.platform === 'darwin';
-if (!macOS && process.platform !== 'linux') throw new Error('Use macOS, Linux, or WSL 2 on Windows.');
+const windows = process.platform === 'win32';
+if (!['darwin', 'linux', 'win32'].includes(process.platform)) throw new Error('支持 macOS、Linux 和 Windows。');
 const hermes = process.env.PERSONAL_AGENT_HERMES_RECIPIENT
     ? JSON.parse(process.env.PERSONAL_AGENT_HERMES_RECIPIENT)
     : null;
 if (!hermes && hasHermesContext(process.env)) throw new Error('Run the pairing through cli.mjs so the current Hermes can be verified.');
 process.umask(0o077);
-const requested = resolve(process.env.PERSONAL_AGENT_CONNECT_HOME || join(homedir(), '.local/share/personal-agent-connect'));
+const requested = resolve(process.env.PERSONAL_AGENT_CONNECT_HOME || defaultState());
 await mkdir(requested, { recursive: true, mode: 0o700 });
 const state = fs.realpathSync(requested);
 const directory = fs.statSync(state);
-if (directory.uid !== process.getuid?.() || (directory.mode & 0o077) !== 0) {
+if (windows) secureWindowsPath(state, true);
+else if (directory.uid !== process.getuid?.() || (directory.mode & 0o077) !== 0) {
     throw new Error('Connector state must be private to the current user (mode 700).');
 }
 // A relative path stays within the short Unix socket path limit on macOS.
 if (macOS) process.chdir(state);
-const socketPath = macOS ? './control.sock' :
-    '\0personal-agent-' + createHash('sha256').update(state).digest('hex').slice(0, 40);
+const socketPath = controlEndpoint(state);
 const controlKey = privateFile('control.key', () => randomBytes(32).toString('hex'));
 const logPath = join(state, 'connector.log');
 const hermesProbeTimeout = 125_000;
 const hermesPairTimeout = hermesProbeTimeout + 15_000;
+const agentProbeTimeout = 60_000;
 
 function privateFile(name, generate) {
     const file = join(state, name);
@@ -49,7 +52,8 @@ function privateFile(name, generate) {
         finally { fs.unlinkSync(candidate); }
     }
     const stats = fs.lstatSync(file);
-    if (!stats.isFile() || stats.uid !== process.getuid?.() || (stats.mode & 0o077) !== 0) {
+    if (windows && stats.isFile()) secureWindowsPath(file);
+    if (!stats.isFile() || (!windows && (stats.uid !== process.getuid?.() || (stats.mode & 0o077) !== 0))) {
         throw new Error(`Check permissions on ${name}.`);
     }
     return fs.readFileSync(file, 'utf8').trim();
@@ -64,7 +68,7 @@ function requestSocket(command) {
     return new Promise((resolveRequest, reject) => {
         const client = createConnection(socketPath);
         let response = '';
-        client.setTimeout(hermes && command === 'pair' ? hermesPairTimeout : 25_000,
+        client.setTimeout(['pair', 'doctor'].includes(command) ? (hermes ? hermesPairTimeout : agentProbeTimeout + 15_000) : 25_000,
             () => client.destroy(new Error('Connector did not respond.')));
         client.setEncoding('utf8');
         client.once('error', reject);
@@ -92,7 +96,7 @@ async function withHost(port, token, action) {
         await once(socket, 'open');
         return await action((method, params = {}) => new Promise((resolveCall, reject) => {
             const id = ++nextID;
-            const timeout = hermes && method === 'agents.list' ? hermesProbeTimeout : 8_000;
+            const timeout = method === 'agents.list' ? (hermes ? hermesProbeTimeout : agentProbeTimeout) : 8_000;
             const deadline = setTimeout(() => finish(new Error(`Host did not answer ${method}.`)), timeout);
             function read(data) {
                 let message;
@@ -177,21 +181,24 @@ async function serve() {
         if (stopping) return;
         stopping = true;
         server.close();
-        for (const child of children.reverse()) child.kill();
+        for (const child of children.reverse()) stopChild(child);
     }
     async function command(name) {
         if (name === 'status') return { ready: !!machine, name: machine?.name, version };
         if (name === 'stop') { setImmediate(stop); return {}; }
         if (!machine) throw new Error('The connector is starting. Try again when it is ready.');
         return withHost(port, token, async rpc => {
-            if (name !== 'pair') throw new Error('Unknown connector operation.');
+            if (!['pair', 'doctor'].includes(name)) throw new Error('Unknown connector operation.');
             const { agents } = await rpc('agents.list');
+            if (name === 'doctor') return { platform: process.platform, node: process.versions.node,
+                agents: agents.map(agent => ({ id: agent.id, name: agent.name, available: agent.available,
+                    reason: agent.reason, version: agent.version })) };
             if (hermes) {
                 if (agents?.length !== 1 || agents[0].id !== 'hermes' || !agents[0].available) {
                     throw new Error('The verified Hermes ACP instance is unavailable. No pairing was created.');
                 }
             } else if (!agents?.some(agent => agent.available)) {
-                throw new Error('No available agent was found under the current user. Install and sign in to a supported agent in this environment first.');
+                throw new Error('没有可用智能体。请在当前用户下运行 codex login 或 agy login；也可运行 personal-agent-connect doctor 查看检测结果。');
             }
             const { id, blob, ticket } = newInvitation(owner, machine.hostId, route);
             const { expiresAt } = await rpc('devices.invite', { id, blob });
@@ -211,7 +218,7 @@ async function serve() {
             try {
                 const request = JSON.parse(input);
                 if (!authorized(request.controlKey)) { client.destroy(); return; }
-                if (hermes && request.command === 'pair') client.setTimeout(hermesPairTimeout);
+                if (['pair', 'doctor'].includes(request.command)) client.setTimeout(hermes ? hermesPairTimeout : agentProbeTimeout + 15_000);
                 client.end(JSON.stringify({ ok: true, value: await command(request.command) }));
             } catch (error) { client.end(JSON.stringify({ ok: false, error: error.message })); }
         };
@@ -222,7 +229,8 @@ async function serve() {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     try {
-        const hostDirectory = join(state, 'orzen/Host');
+        const hostDirectory = process.env.PERSONAL_AGENT_RUNTIME
+            ? join(process.env.PERSONAL_AGENT_RUNTIME, 'Host') : join(state, 'orzen/Host');
         const codex = macOS && ['/Applications', join(homedir(), 'Applications')]
             .flatMap(folder => ['Codex.app', 'ChatGPT.app'].map(app =>
                 join(folder, app, 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')))
@@ -231,7 +239,7 @@ async function serve() {
             .filter(([key]) => !key.startsWith('ORZEN_') && !key.startsWith('HERMES_')
                 && key !== 'PERSONAL_AGENT_HERMES_RECIPIENT')) : process.env;
         const host = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/main.ts'], {
-            cwd: hostDirectory, stdio: ['ignore', 'pipe', 'inherit'], env: {
+            cwd: hostDirectory, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'], env: {
                 ...(codex && !hermes ? { ORZEN_CODEX_PATH: codex } : {}), ...inherited,
                 ...(hermes ? hermesHostEnvironment(hermes) : {}),
                 ORZEN_BIND_ADDRESS: '127.0.0.1', ORZEN_PORT: String(port), ORZEN_TOKEN: token,
@@ -247,7 +255,8 @@ async function serve() {
         port = await waitForHostPort(host);
         const args = ['serve', '--dir', join(state, 'tunnel'), '--target', `127.0.0.1:${port}`, '--exit-with-stdin'];
         if (process.env.PERSONAL_AGENT_RELAY) args.push('--relay', process.env.PERSONAL_AGENT_RELAY);
-        const tunnel = spawn(join(state, 'orzen-tunnel'), args, { stdio: ['pipe', 'pipe', 'inherit'] });
+        const tunnelFile = windows ? join(process.env.PERSONAL_AGENT_RUNTIME, 'orzen-tunnel.exe') : join(state, 'orzen-tunnel');
+        const tunnel = spawn(tunnelFile, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
         children.push(tunnel);
         tunnel.once('error', stop);
         tunnel.once('exit', stop);
@@ -278,7 +287,7 @@ async function currentService() {
 async function start(update = false) {
     let existing = await currentService();
     if (update) {
-        if (!hermes || process.env.ORZEN_CONVERSATION_ID) throw new Error('Update from the original Hermes terminal.');
+        if ((!hermes && !windows) || process.env.ORZEN_CONVERSATION_ID) throw new Error('Update from the original terminal outside this connector.');
         if (existing && !existing.ready) throw new Error('Connector is still starting. Try again when it is ready.');
         if (existing && existing.version !== version) {
             await requestSocket('stop');
@@ -294,8 +303,9 @@ async function start(update = false) {
         const log = fs.openSync(logPath, 'a', 0o600);
         try {
             const worker = spawn(process.execPath, [fileURLToPath(import.meta.url), 'serve'], {
-                detached: true, stdio: ['ignore', log, log]
+                detached: true, windowsHide: true, stdio: ['ignore', log, log]
             });
+            await new Promise((resolveSpawn, reject) => { worker.once('spawn', resolveSpawn); worker.once('error', reject); });
             worker.unref();
         } finally { fs.closeSync(log); }
     }
@@ -320,7 +330,7 @@ try {
     else if (command === 'wait') {
         while ((await requestSocket('status').catch(() => null))?.ready) await delay(5_000);
     }
-    else if (command === 'status' || command === 'stop') console.log(JSON.stringify(await requestSocket(command)));
+    else if (command === 'status' || command === 'stop' || command === 'doctor') console.log(JSON.stringify(await requestSocket(command), null, 2));
     else if (command === 'pair') {
         const invite = await requestSocket('pair');
         const placement = hermes ? serverPlacement(state, invite.hostID) : null;

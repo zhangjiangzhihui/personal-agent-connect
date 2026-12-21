@@ -18,13 +18,31 @@ npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-
    bash install.sh
    ```
 
-**Windows PowerShell**，需要已启用的 WSL 2、默认 Linux 发行版、Windows 上的 Git，以及发行版内的上述依赖和 `flock`。Windows 入口使用 **WSL 发行版内** 已安装并登录的智能体。
+## Windows 原生接入（默认 npm / npx）
 
-   ```powershell
-   git clone https://github.com/zhangjiangzhihui/personal-agent-connect.git
-   Set-Location personal-agent-connect
-   .\install.ps1
-   ```
+Windows x64 不需要 WSL、Git、Bash、Go 或额外桌面客户端。需要当前用户已有 **Node.js 22.18+（带 npm）**，以及安装、登录好的 Codex 或 Antigravity CLI。
+
+在普通 PowerShell 或 CMD 执行，首次请等依赖准备完成：
+
+```powershell
+npx --yes --package=https://codeload.github.com/zhangjiangzhihui/personal-agent-connect/tar.gz/refs/tags/v1.3.0 personal-agent-connect pair
+```
+
+然后用 iPhone「张晓秋」扫描输出的一次性二维码。Windows 使用手机个人热点、家里 Wi-Fi 或有线网络均可尝试接入；仍需网络能访问 GitHub、npm 和隧道中继。无须同一个局域网，也不需要打开公网入站端口。企业网络限制和热点运营商策略可能影响连通性。
+
+把最后的 `pair` 换成 `doctor` 可查看智能体检测结果（会先准备并启动连接器），`status` 查看状态，`stop` 停止，`start` 再次启动，`update` 更新。无可用智能体时请先在当前用户下运行 `codex login` 或 `agy login`，不要用另一个管理员账户登录。
+
+包内自带 Host 源码；从 GitHub 源码入口启动时会下载并校验 Windows 隧道，完整 tgz 则内置该程序；运行文件会复制到 `%LOCALAPPDATA%\personal-agent-connect`，不依赖 npx 缓存长期存在。重复执行复用同一服务。退出终端后服务继续运行，重启电脑后需再次运行 `pair` 或 `start`；此版不自动注册开机启动。
+
+当前用户目录和密钥采用 Windows 访问控制保护，不读取、显示或复制智能体凭据内容。`PERSONAL_AGENT_CONNECT_HOME` 可更改状态位置，`PERSONAL_AGENT_WORKSPACE` 可指定工作目录。不要把私有状态、二维码、邀请文本或密钥提交到 GitHub。
+
+更新请等待任务结束，从该连接器之外的本机终端执行。手机 App 不需要随此版更新。Windows ARM64 暂不提供原生包。
+
+Hermes 的 `--recipient=hermes` 验证规则保持原样；原生 Windows 尚未验证这个入口时会明确拒绝，不会改配另一实例。
+
+也可从 [Releases](https://github.com/zhangjiangzhihui/personal-agent-connect/releases) 下载 tgz 后使用 npx 的 `--package` 参数运行。目前无需 npm 仓库发布。
+
+开发者：Host 源码在 `runtime/Host`，隧道源码在 `tunnel-src`。构建 Windows x64 隧道后运行 `node scripts/pack.mjs dist`。`.github/workflows/windows.yml` 验证 Node 22.18 和 24 的原生 Windows 流程，tag 检查通过后发布安装包。
 
 1. 私下展示命令输出里的 PNG（`Private image` 或 `Private Windows image`）。无法展示 PNG 时可显示终端二维码；让当前智能体在配对命令末尾加上 `--text` 可另生成一份可粘贴的邀请。
 2. 在 iPhone 的「张晓秋」里打开「连接 → 添加设备 → 扫描配对二维码」，或者先把二维码存到手机再点「从相册选择二维码」。每张邀请有效期最长 **10 分钟**，可领取一次。配对成功后，手机获得独立的设备令牌。保持连接服务运行，电脑关机或 WSL 停止都会断开连接。
