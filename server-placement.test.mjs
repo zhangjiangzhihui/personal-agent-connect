@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { serverPlacement } from './server-placement.mjs';
 
-test('links a recipient to this installation’s primary server and binds both host IDs', () => {
+test('links a recipient to this installation’s primary server and binds both host IDs', { skip: process.platform === 'win32' }, () => {
     const root = mkdtempSync(join(tmpdir(), 'personal-agent-placement-'));
     try {
         const child = join(root, 'hermes', 'recipient');

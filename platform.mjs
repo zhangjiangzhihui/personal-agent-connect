@@ -25,9 +25,9 @@ $item = Get-Item -LiteralPath $path -Force
 if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'State paths must not be links' }
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-$acl = ${directory ? '[Security.AccessControl.DirectorySecurity]::new()' : '[Security.AccessControl.FileSecurity]::new()'}
-$acl.SetOwner($sid)
+$acl = Get-Acl -LiteralPath $path
 $acl.SetAccessRuleProtection($true, $false)
+foreach ($existing in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($existing) }
 foreach ($who in @($sid, $system)) {
   $rule = [Security.AccessControl.FileSystemAccessRule]::new($who, 'FullControl', '${directory ? 'ContainerInherit, ObjectInherit' : 'None'}', 'None', 'Allow')
   $acl.AddAccessRule($rule)
@@ -39,7 +39,10 @@ Set-Acl -LiteralPath $path -AclObject $acl
     const result = spawnSync(program, ['-NoProfile', '-NonInteractive', '-Command', script], {
         env: { ...process.env, PERSONAL_AGENT_ACL_PATH: path }, encoding: 'utf8', windowsHide: true, timeout: 20_000
     });
-    if (result.error || result.status !== 0) throw new Error('无法保护连接目录的 Windows 权限，请使用当前账户可写的本地目录。');
+    if (result.error || result.status !== 0) {
+        const detail = (result.error?.message || result.stderr || `exit ${result.status}`).replaceAll(path, '<state>').trim().slice(-1500);
+        throw new Error('无法保护连接目录的 Windows 权限：' + detail);
+    }
 }
 
 export function stopChild(child) {

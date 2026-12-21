@@ -19,7 +19,7 @@ test('Windows uses a stable named pipe instead of a Linux abstract socket', () =
 
 test('Windows state uses the current user local application directory', () => {
     assert.ok(defaultState('win32', { LOCALAPPDATA: 'C:/Users/user/AppData/Local' }).includes('personal-agent-connect'));
-    assert.ok(defaultState('linux').endsWith('.local/share/personal-agent-connect'));
+    assert.ok(defaultState('linux').endsWith(join('.local', 'share', 'personal-agent-connect')));
 });
 
 test('stopping a background child waits for its exit', async () => {
