@@ -20,6 +20,7 @@ export function controlEndpoint(state, platform = process.platform) {
 export function secureWindowsPath(path, directory = false) {
     const script = `
 $ErrorActionPreference = 'Stop'
+$env:PSModulePath = "$PSHOME\\Modules"
 $path = $env:PERSONAL_AGENT_ACL_PATH
 $item = Get-Item -LiteralPath $path -Force
 if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'State paths must not be links' }
